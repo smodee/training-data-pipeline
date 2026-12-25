@@ -208,6 +208,22 @@ def is_run_type(sport_type):
 # TSS / EPOC extraction
 # --------------------------------------------------------------------------------------
 
+def _summary_hr(workout):
+    """Return ``(avg_hr, max_hr)`` from a workout summary; either may be None.
+
+    Suunto nests HR under ``hrdata``. Its ``max`` / ``userMaxHR`` are the *user's* max HR,
+    not the workout's, so they are deliberately not read. A 0 means no HR was recorded.
+    """
+    hrdata = workout.get("hrdata")
+    avg_hr = _first(workout, "avgHr", "averageHeartRate", "avgHeartRate", "average_heartrate")
+    if avg_hr is None:
+        avg_hr = _first(hrdata, "workoutAvgHR", "avg") or None
+    max_hr = _first(workout, "maxHr", "maxHeartRate", "max_heartrate")
+    if max_hr is None:
+        max_hr = _first(hrdata, "workoutMaxHR", "hrmax") or None
+    return avg_hr, max_hr
+
+
 def extract_tss(workout, hr_data, time_data, moving_time_s, avg_hr, cfg, fit_tss=None):
     """Return TSS for a workout.
 
@@ -222,6 +238,9 @@ def extract_tss(workout, hr_data, time_data, moving_time_s, avg_hr, cfg, fit_tss
     native = _first(
         workout, "tss", "trainingStressScore", "training_stress_score", "trainingStress"
     )
+    # Suunto sends {"trainingStressScore": 43.8, "calculationMethod": "HR"}.
+    if isinstance(native, dict):
+        native = _first(native, "trainingStressScore")
     if native is not None:
         try:
             return round(float(native))
@@ -264,7 +283,7 @@ def summary_tss_by_date(raw_workouts, cfg):
         moving = int(
             _first(w, "duration", "movingTime", "moving_time", "totalTime", default=0) or 0
         )
-        avg_hr = _first(w, "avgHr", "averageHeartRate", "avgHeartRate", "average_heartrate")
+        avg_hr, _ = _summary_hr(w)
         tss = extract_tss(w, None, None, moving, avg_hr, cfg)
         if tss:
             daily[start.strftime("%Y-%m-%d")] += tss
@@ -357,17 +376,14 @@ def process_workout(
     )
     elevation = _first(workout, "totalAscent", "ascent", "elevationGain", default=0) or 0
     descent = _first(workout, "totalDescent", "descent", "elevationLoss", default=0) or 0
-    avg_hr = _first(workout, "avgHr", "averageHeartRate", "avgHeartRate", "average_heartrate")
-    max_hr = _first(workout, "maxHr", "maxHeartRate", "max_heartrate")
+    avg_hr, max_hr = _summary_hr(workout)
     avg_cadence = _first(workout, "avgCadence", "averageCadence")
 
-    # The Suunto workout JSON carries no HR fields, so derive avg/max from the FIT
-    # stream when available. This also feeds the hrTSS estimate below.
+    # Prefer avg/max from the FIT stream when available; the summary's HR is the
+    # fallback (e.g. --no-fit). This also feeds the hrTSS estimate below.
     if hr_data:
-        if avg_hr is None:
-            avg_hr = round(sum(hr_data) / len(hr_data))
-        if max_hr is None:
-            max_hr = max(hr_data)
+        avg_hr = round(sum(hr_data) / len(hr_data))
+        max_hr = max(hr_data)
 
     start_dt = _workout_start(workout)
 

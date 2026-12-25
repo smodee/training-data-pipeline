@@ -842,6 +842,43 @@ class TestSummaryTssByDate(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertAlmostEqual(list(result.values())[0], 120.0)
 
+    # Shape of a real `workouts list` item: TSS and HR are nested objects.
+    NESTED = {
+        "startTime": 1748000000000,
+        "totalTime": 3600,
+        "tss": {"trainingStressScore": 43.80367, "calculationMethod": "HR"},
+        "hrdata": {
+            "max": 191, "userMaxHR": 191, "avg": 104, "workoutAvgHR": 104,
+            "hrmax": 141, "workoutMaxHR": 141,
+        },
+    }
+
+    def test_reads_nested_suunto_tss(self):
+        result = summary_tss_by_date([self.NESTED], default_cfg())
+        self.assertEqual(list(result.values()), [44.0])
+
+    def test_estimates_from_nested_hr_when_tss_missing(self):
+        for tss in (None, {}, {"trainingStressScore": None}):
+            with self.subTest(tss=tss):
+                cfg = default_cfg()
+                result = summary_tss_by_date([{**self.NESTED, "tss": tss}], cfg)
+                expected = round((104 / cfg["THRESHOLD_HR"]) ** 2 * 100)
+                self.assertEqual(list(result.values()), [expected])
+
+    def test_no_tss_and_no_recorded_hr_is_skipped(self):
+        workout = {**self.NESTED, "tss": None, "hrdata": {"avg": 0, "workoutAvgHR": 0}}
+        self.assertEqual(summary_tss_by_date([workout], default_cfg()), {})
+
+    def test_process_workout_reads_nested_values_without_fit(self):
+        result = process_workout(self.NESTED, None, None, "", default_cfg())
+        self.assertEqual(result["tss"], 44)
+        self.assertEqual(result["avg_hr"], 104)
+        self.assertEqual(result["max_hr"], 141)  # not the user's max (191)
+
+    def test_process_workout_prefers_fit_hr_over_summary(self):
+        result = process_workout(self.NESTED, [100, 120], [0, 1], "", default_cfg())
+        self.assertEqual((result["avg_hr"], result["max_hr"]), (110, 120))
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # fit.py — parse_fit with mocked fitparse
